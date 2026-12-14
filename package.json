@@ -1,0 +1,15 @@
+{
+  "name": "aetherfall",
+  "version": "1.0.0",
+  "description": "A browser wizard sandbox with 13 spells and a destructible voxel world.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test"
+  },
+  "dependencies": { "three": "0.187.0" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

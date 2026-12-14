@@ -1,0 +1,1 @@
+Use Kestrel as requested. Dense editable voxels allow caves, elevated construction and collapse. Local chunk rebuilds keep edits bounded. A custom animated sorcerer and continuous curves and particles for spells distinguish magic from the landscape.
