@@ -304,65 +304,95 @@ export function geology(province, wilds, build, settle) {
   }
   // Merge adjacent exposed faces into strips while preserving exact eighth-metre boundaries.
 
-  // Preserve the exact boundary of every chunk. Distant tree crowns and mountains
-  // use larger samples inside the boundary. The editable field always stays at 8/m.
+  // Preserve the exact boundary of every chunk. Distant scenery uses gentle,
+  // hysteresis-stabilized detail bands with feature-preserving sampling so
+  // towers, spires, flags and windmills never vanish or pop in chunks.
   const strides = new Uint8Array(M * M),
     sample = new Array((D * 2 + 2) ** 2)
-  function level(id, x, z) {
+  function level(id, x, z, cur = 0) {
     let u = (id % M) * 12 - (L / 4 - 6),
       v = floor(id / M) * 12 - (L / 4 - 6),
       d = Math.hypot(u - x, v - z)
-    if (d < 181 && abs(abs(u) - 344) < 46 && abs(abs(v + 19) - 344) < 53)
-      return d < 31 ? 1 : 2
-    if (d < 125 && abs(abs(u) - 172) < 39 && abs(abs(v) - 172) < 39)
-      return d < 31 ? 1 : 2
+    // Add hysteresis when considering a downgrade so hovering near a ring
+    // boundary never flips a chunk back and forth.
+    const band = (r, target) => (cur === target ? r + 12 : r)
     if (
-      (d < 47 && abs(u) < 35 && v > -54 && v < 29) ||
-      (d < 48 && Math.hypot(u - 53, v + 9) < 15) ||
-      (d < 48 && Math.hypot(u + 55, v - 11) < 15)
+      (d < band(47, 1) && abs(u) < 35 && v > -54 && v < 29) ||
+      (d < band(48, 1) && Math.hypot(u - 53, v + 9) < 15) ||
+      (d < band(48, 1) && Math.hypot(u + 55, v - 11) < 15)
     )
       return 1
-    return d < 30
-      ? 1
-      : d < 62
-        ? 2
-        : d < 104
-          ? 3
-          : d < 154
-            ? 4
-            : d < 209
-              ? 5
-              : d < 282
-                ? 8
-                : 12
+    if (d < band(32, 1)) return 1
+    // Keep major cities and landmarks crisp slightly further out, stepping only
+    // one LOD level (3 -> 2) instead of jumping multiple strides at once.
+    const landmark =
+      (abs(abs(u) - 344) < 50 && abs(abs(v + 19) - 344) < 56) ||
+      (abs(abs(u) - 172) < 42 && abs(abs(v) - 172) < 42) ||
+      (abs(u) < 48 && abs(v) < 52)
+    if (d < band(landmark ? 145 : 96, 2)) return 2
+    if (d < band(168, 3)) return 3
+    if (d < band(224, 4)) return 4
+    return 5
   }
-  // Rebuild the nearest missing detail first. Reserve one slot for retiring
-  // far geometry so a sprint across the map cannot grow the draw budget.
+  // Prioritize newly entering chunks ahead of the camera, then forward LOD
+  // upgrades, then behind-camera fills, and defer far downgrades so fast
+  // flight never starves the visible horizon.
   const tiles = new Map()
-  function stream(x, z, all) {
+  function stream(x, z, all, fx = 0, fz = -1, vx = 0, vz = 0) {
     const visit = [],
       evict = []
+    const fLen = Math.hypot(fx, fz)
+    const dirX = fLen > 1e-4 ? fx / fLen : 0,
+      dirZ = fLen > 1e-4 ? fz / fLen : -1
+    const vLen = Math.hypot(vx, vz)
+    const leadX = dirX * 12 + (vLen > 1 ? (vx / vLen) * min(14, vLen * 0.38) : 0),
+      leadZ = dirZ * 12 + (vLen > 1 ? (vz / vLen) * min(14, vLen * 0.38) : 0)
+    const cx = x + leadX,
+      cz = z + leadZ
+    const loadR2 = 288 * 288,
+      evictR2 = 306 * 306
     for (let id = 0; id < M * M; id++) {
-      const r2 =
-        ((id % M) * 12 - 474 - x) ** 2 + (floor(id / M) * 12 - 474 - z) ** 2
-      if (r2 > 274 * 274) {
-        if (strides[id]) {
+      const u = (id % M) * 12 - 474,
+        v = floor(id / M) * 12 - 474
+      const dx = u - x,
+        dz = v - z
+      const r2 = dx * dx + dz * dz
+      const lr2 = (u - cx) ** 2 + (v - cz) ** 2
+      const cur = strides[id]
+      if (lr2 > (cur ? evictR2 : loadR2)) {
+        if (cur) {
           strides[id] = 0
           evict.push(id)
         }
         continue
       }
-      let wanted = level(id, x, z)
-      if (wanted !== strides[id]) visit.push({ id, wanted, r2 })
+      let wanted = level(id, x, z, cur)
+      if (wanted !== cur) {
+        const dist = sqrt(r2) + 0.001
+        const dot = (dx * dirX + dz * dirZ) / dist
+        const inFront = dot > -0.22
+        let tier
+        if (!cur) tier = inFront ? 0 : 2
+        else if (wanted < cur) tier = inFront ? 1 : 3
+        else tier = inFront ? 4 : 5
+        // Within tier 0/1 bias slightly toward center of view while staying nearest-first.
+        const score = tier * 1e9 + r2 * (inFront ? 1.15 - 0.3 * max(0, dot) : 1)
+        visit.push({ id, wanted, score })
+      }
     }
-    visit.sort((a, b) => a.r2 - b.r2)
-    for (let j = 0; j < visit.length && (all || j < 24); j++) {
+    visit.sort((a, b) => a.score - b.score)
+    const deadline = all ? Infinity : performance.now() + 10
+    let built = 0
+    for (let j = 0; j < visit.length; j++) {
+      if (!all && built >= 12 && (built >= 44 || performance.now() >= deadline))
+        break
       const { id, wanted } = visit[j]
       const first = !strides[id] || (strides[id] === 1) !== (wanted === 1)
       strides[id] = wanted
       rebuild(id, null, first)
+      built++
     }
-    return { evict, more: !all && visit.length > 24 }
+    return { evict, more: !all && built < visit.length }
   }
   function rebuild(id, slab = null, copyRows = true) {
     const full = !!slab || strides[id] === 1,
@@ -376,28 +406,67 @@ export function geology(province, wilds, build, settle) {
       if (full) return row(i)
       return pages[i >>> 12]?.[i & 4095] ?? rows[z * baseWidth + x]
     }
+    const fetch = (x, z) =>
+      x < 0 || x >= N || z < 0 || z >= N
+        ? empty
+        : slab
+          ? (slab.get(z * N + x) ?? empty)
+          : get(x, z)
     const X = (id % M) * D,
       Z = floor(id / M) * D,
       pos = [],
       col = [],
       idx = []
     let stride = full ? 1 : strides[id] - 1
-    function offset(x) {
-      return x <= 0 || x >= D - 1
-        ? x
-        : min(D - 2, 1 + floor((x - 1) / stride) * stride + floor(stride / 2))
-    }
-    for (let j = -1; j <= D; j++)
-      for (let i = -1; i <= D; i++) {
-        let x = X + offset(i),
-          z = Z + offset(j)
-        sample[(j + 1) * pitch + i + 1] =
-          x < 0 || x >= N || z < 0 || z >= N
-            ? empty
-            : slab
-              ? (slab.get(z * N + x) ?? empty)
-              : get(x, z)
+    if (stride <= 1) {
+      for (let j = -1; j <= D; j++)
+        for (let i = -1; i <= D; i++) {
+          sample[(j + 1) * pitch + i + 1] = fetch(X + i, Z + j)
+        }
+    } else {
+      // Exact outer border guarantees crack-free stitching with neighboring LODs.
+      for (let j = -1; j <= D; j++) {
+        sample[(j + 1) * pitch] = fetch(X - 1, Z + j)
+        sample[(j + 1) * pitch + 1] = fetch(X, Z + j)
+        sample[(j + 1) * pitch + D] = fetch(X + D - 1, Z + j)
+        sample[(j + 1) * pitch + D + 1] = fetch(X + D, Z + j)
       }
+      for (let i = 1; i < D - 1; i++) {
+        sample[i + 1] = fetch(X + i, Z - 1)
+        sample[pitch + i + 1] = fetch(X + i, Z)
+        sample[D * pitch + i + 1] = fetch(X + i, Z + D - 1)
+        sample[(D + 1) * pitch + i + 1] = fetch(X + i, Z + D)
+      }
+      // Inside the interior, pick one representative column per stride×stride
+      // cell so shared references still cull internal faces, while preserving
+      // thin protruding spires, banners, arches and windmill blades.
+      const half = floor(stride / 2)
+      for (let bj = 1; bj < D - 1; bj += stride) {
+        const jEnd = min(D - 2, bj + stride - 1)
+        const cj = min(jEnd, bj + half)
+        for (let bi = 1; bi < D - 1; bi += stride) {
+          const iEnd = min(D - 2, bi + stride - 1)
+          const ci = min(iEnd, bi + half)
+          let chosen = fetch(X + ci, Z + cj)
+          let baseTop = chosen.length ? hi(chosen[chosen.length - 1]) : 0
+          let bestTop = baseTop + 5
+          for (let j = bj; j <= jEnd; j++)
+            for (let i = bi; i <= iEnd; i++) {
+              if (i === ci && j === cj) continue
+              const cand = fetch(X + i, Z + j)
+              const t = cand.length ? hi(cand[cand.length - 1]) : 0
+              if (t > bestTop) {
+                bestTop = t
+                chosen = cand
+              }
+            }
+          for (let j = bj; j <= jEnd; j++) {
+            const rowOff = (j + 1) * pitch + 1
+            for (let i = bi; i <= iEnd; i++) sample[rowOff + i] = chosen
+          }
+        }
+      }
+    }
     const delta = [1, -1, pitch, -pitch]
     let last = new Map(),
       flats = []
@@ -713,10 +782,10 @@ export function geology(province, wilds, build, settle) {
     bands.length = 0
   }
   self.onmessage = (e) => {
-    const { kind, x, z, edits, epoch } = e.data
+    const { kind, x, z, fx, fz, vx, vz, edits, epoch } = e.data
     if (kind === 'stream' || kind === 'jump' || kind === 'init') {
       publish(
-        { kind, epoch, ...stream(x, z, kind !== 'stream') },
+        { kind, epoch, ...stream(x, z, kind !== 'stream', fx, fz, vx, vz) },
         [],
         kind === 'init' ? chart : null,
       )

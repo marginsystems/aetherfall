@@ -61,15 +61,29 @@ export function radiance(renderer, scope) {
  void main(){
   vec2 uv=st;
   vec2 scale=vec2(aspect,1.);
+  vec2 disp=vec2(0.);
   for(int j=0;j<4;j++){
     vec4 shock=shocks[j];
     if(shock.w<=.001)continue;
     vec2 delta=(st-shock.xy)*scale;
     float d=length(delta),offset=(d-shock.z)/(.009+.12*shock.z);
     float band=offset*exp(-offset*offset);
-    uv+=delta/max(.001,d)/scale*band*.033*shock.w;
+    vec2 push=delta/max(.001,d)/scale*band*.035*shock.w;
+    uv+=push;
+    disp+=push;
   }
-  vec3 c=texture2D(base,uv).rgb;
+  vec3 c;
+  float chroma=length(disp);
+  if(chroma>.0004){
+    vec2 shift=disp*.45;
+    c=vec3(
+      texture2D(base,uv+shift).r,
+      texture2D(base,uv).g,
+      texture2D(base,uv-shift).b
+    );
+  }else{
+    c=texture2D(base,uv).rgb;
+  }
   vec3 bloom=texture2D(nearLight,st).rgb*.39+texture2D(midLight,st).rgb*.35+texture2D(mist,st).rgb*.37;
   float gray=dot(c,vec3(.2126,.7152,.0722));
   c=mix(vec3(gray),c,1.085);

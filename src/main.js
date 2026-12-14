@@ -95,12 +95,26 @@ const app = new Scenes({
     scene.add(player)
     scope.use(world)
     const night = lights(scene, world)
-    let blocks = 0
+    let blocks = 0,
+      shownBlocks = 0,
+      countPulse = 0,
+      chainCooldown = 0
     events.on('destroy', (n) => {
       blocks += n
-      el('count').textContent = blocks.toLocaleString('en-US')
+      if (n > 0) {
+        countPulse = Math.min(1, countPulse + (n > 80000 ? 0.85 : 0.45))
+      } else {
+        shownBlocks = blocks
+        el('count').textContent = blocks.toLocaleString('en-US')
+      }
     })
-    const fx = magic(scene, world, sound, (n) => events.send('destroy', n))
+    const fx = magic(scene, world, sound, (n, chains = 0) => {
+      events.send('destroy', n)
+      if (chains > 0 && chainCooldown <= 0 && notice <= 0) {
+        notify(chains > 1 ? 'Crystal Resonance!' : 'Crystal Shatter!')
+        chainCooldown = 2.4
+      }
+    })
     const chargeFX = channel(scene, fx)
     const animateWizard = createWizard(player, scene, fx)
     const aura = fx.sigil(V(), 0x5deeff, 3.2),
@@ -137,6 +151,7 @@ const app = new Scenes({
         e.classList.toggle('active', state.i === j),
       )
       mark.material.color.set(c)
+      el('aim').style.setProperty('--tone', c)
     }
     function notify(msg) {
       el('notice').textContent = msg
@@ -233,6 +248,8 @@ const app = new Scenes({
     resize()
     spawn()
     scope.on(window, 'resize', resize)
+    let markGoal = V(),
+      markShown = false
     function pick() {
       ray.setFromCamera(point, camera)
       target = world.trace(ray.ray.origin, ray.ray.direction)
@@ -242,7 +259,13 @@ const app = new Scenes({
       )
         target = null
       mark.visible = !!target
-      if (target) mark.position.copy(target).add(V(0, 0.28, 0))
+      if (target) {
+        markGoal.copy(target).add(V(0, 0.28, 0))
+        if (!markShown) {
+          mark.position.copy(markGoal)
+          markShown = true
+        }
+      } else markShown = false
     }
     // The hold uses wall time, independent of slow frames during a large voxel edit.
     function strength() {
@@ -340,7 +363,7 @@ const app = new Scenes({
         return
       }
       if (el('book').open) return
-      if (e.code === 'Space') e.preventDefault()
+      if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault()
       keys[e.code] = true
       if (e.repeat) return
       const slot = shortcuts.indexOf(e.code.replace(/^(Digit|Key)/, ''))
@@ -444,7 +467,25 @@ const app = new Scenes({
       if (paused()) return
       time += dt
       notice -= dt
+      chainCooldown = Math.max(0, chainCooldown - dt)
       el('notice').style.opacity = clamp(notice * 3, 0, 1)
+      if (shownBlocks !== blocks) {
+        const diff = blocks - shownBlocks
+        shownBlocks +=
+          Math.abs(diff) < 12 ? diff : Math.ceil(diff * (1 - Math.exp(-14 * dt)))
+        el('count').textContent = shownBlocks.toLocaleString('en-US')
+      }
+      if (countPulse > 0.002) {
+        countPulse *= Math.exp(-7 * dt)
+        const countEl = el('count')
+        countEl.parentElement.style.transform = `scale(${(1 + 0.07 * countPulse).toFixed(3)})`
+        countEl.style.textShadow = `0 0 ${Math.round(14 * countPulse)}px #ffe6a4`
+      } else if (countPulse > 0) {
+        countPulse = 0
+        const countEl = el('count')
+        countEl.parentElement.style.transform = ''
+        countEl.style.textShadow = ''
+      }
       let s = state
       for (let i = 0; i < spells.length; i++) {
         if (s.timers[i] <= 0) continue
@@ -628,12 +669,27 @@ const app = new Scenes({
       clouds.material.emissive.setRGB(0.028, 0.032, 0.094)
       sun.intensity = 3.65 - 1.21 * shade
       night(time, s.pos)
-      world.rock.tick(dt, shade)
+      world.rock.tick(dt, shade, dusk.value, time)
       if (s.speed > 0.14)
         for (let j of [-1, 1]) {
           let a = player.position.clone().addScaledVector(bodyRight, j * 0.42)
           fx.mote(a, V(0, 0.45, 0), 0.36, 0xffdc74, 0.45)
         }
+      if (drive.zoom > 0.16 && Math.random() < drive.zoom * 0.85) {
+        const sideSign = Math.random() < 0.5 ? -1 : 1
+        const wisp = player.position
+          .clone()
+          .addScaledVector(bodyRight, sideSign * (0.85 + Math.random() * 0.7))
+          .add(V(0, 0.5 + Math.random() * 1.1, 0))
+          .addScaledVector(bodyForward, 0.4)
+        fx.mote(
+          wisp,
+          drive.velocity.clone().multiplyScalar(-0.18),
+          0.2 + 0.14 * drive.zoom,
+          sideSign > 0 ? 0x7ef8ff : 0xd5a8ff,
+          0.34,
+        )
+      }
       if (Math.random() < 0.55)
         fx.mote(
           hand,
@@ -656,8 +712,8 @@ const app = new Scenes({
         s.charge,
       )
       let shake = fx.update(dt)
-      world.flush()
-      world.detail(s.pos)
+      world.flush(dt)
+      world.detail(s.pos, forward, drive.velocity)
       runeLight.position
         .set(0, 0.1, 0.63)
         .applyQuaternion(player.quaternion)
@@ -668,8 +724,13 @@ const app = new Scenes({
       staffLight.intensity =
         2.15 + weight * 3.65 + s.gather * (6 + 1.4 * Math.cos(time * 15))
       world.rock.staff(hand, spells[s.i][1])
-      el('flash').style.background =
-        'rgba(255,212,145,' + Math.max(0, shake - 0.14) * 0.65 + ')'
+      const flashAlpha = Math.max(0, shake - 0.12) * 0.58
+      if (flashAlpha > 0.002) {
+        const fc = fx.flashColor
+        el('flash').style.background = `rgba(${Math.round(fc.r * 255)},${Math.round(fc.g * 255)},${Math.round(fc.b * 255)},${flashAlpha.toFixed(3)})`
+      } else {
+        el('flash').style.background = 'transparent'
+      }
       const follow = 1 - s.portrait
       const spectacle =
         s.lastCharge === 1 && !s.holding
@@ -720,9 +781,12 @@ const app = new Scenes({
           ((world.top(a.x, a.z) + 0.6 - a.y) * 12) / j,
         )
       }
-      s.boom = Math.max(
-        obstruction,
-        T.MathUtils.damp(s.boom, Math.min(obstruction, 16), 9, dt),
+      const targetBoom = Math.min(obstruction, 16)
+      s.boom = T.MathUtils.damp(
+        s.boom,
+        targetBoom,
+        targetBoom > s.boom ? 22 : 9,
+        dt,
       )
       if (s.boom > 0.005) {
         camera.position.y += Math.min(16, s.boom)
@@ -735,11 +799,26 @@ const app = new Scenes({
           center.clone().addScaledVector(right, pan).addScaledVector(up, rise),
         )
       }
-      if (shake > 0.005)
-        camera.position.addScaledVector(V().randomDirection(), shake * 0.66)
+      if (shake > 0.005) {
+        const sx =
+            Math.sin(time * 47.3) * 0.65 + Math.cos(time * 83.1) * 0.35,
+          sy =
+            Math.cos(time * 53.7) * 0.65 + Math.sin(time * 91.4) * 0.35,
+          sz = Math.sin(time * 61.9) * 0.5
+        camera.position
+          .addScaledVector(right, sx * shake * 0.58)
+          .addScaledVector(up, sy * shake * 0.52)
+          .addScaledVector(forward, sz * shake * 0.25)
+        camera.rotateZ(Math.sin(time * 39.2) * shake * 0.032)
+      }
       sky.position.copy(camera.position)
       camera.updateMatrixWorld()
       pick()
+      if (target) {
+        if (mark.position.distanceToSquared(markGoal) > 256)
+          mark.position.copy(markGoal)
+        else mark.position.lerp(markGoal, 1 - Math.exp(-30 * dt))
+      }
       chargeFX(
         time,
         s.charge,
@@ -749,12 +828,14 @@ const app = new Scenes({
         spells[s.i][1],
         target,
       )
-      mark.rotation.z = -time * 0.5
-      mark.material.opacity = 0.78
-      if (target)
-        mark.scale.setScalar(
-          clamp(target.distanceTo(camera.position) * 0.125, 2, 13),
-        )
+      mark.rotation.z = -time * (0.5 + 1.8 * s.charge)
+      mark.material.opacity = 0.72 + 0.18 * s.charge + 0.08 * Math.sin(time * 5)
+      if (target) {
+        const desired =
+          clamp(target.distanceTo(camera.position) * 0.125, 2, 13) *
+          (1 + 0.18 * s.charge)
+        mark.scale.setScalar(T.MathUtils.damp(mark.scale.x, desired, 22, dt))
+      }
       if (last) {
         frames.push(performance.now() - last)
         if (frames.length > 150) frames.shift()

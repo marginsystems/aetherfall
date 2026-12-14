@@ -65,6 +65,9 @@ export function magic(scene, world, sound, hit) {
     debris = [],
     motes = [],
     shake = 0
+  const flashColor = new T.Color(0xffd491),
+    tmpColor = new T.Color(),
+    whiteColor = new T.Color(0xffffff)
   const sphere = new T.SphereGeometry(1, 18, 12),
     ring = new T.TorusGeometry(1, 0.012, 6, 90),
     plane = new T.PlaneGeometry(1, 1),
@@ -73,7 +76,7 @@ export function magic(scene, world, sound, hit) {
   const cube = new T.InstancedMesh(
     new T.BoxGeometry(),
     new T.MeshLambertMaterial(),
-    1200,
+    1800,
   )
   cube.count = 0
   cube.frustumCulled = false
@@ -291,8 +294,9 @@ export function magic(scene, world, sound, hit) {
           [shards],
         )
       }
-      if (count) hit(count)
+      if (count) hit(count, cores.length)
       if (type === 'lift') return
+      const heated = type === 'lava' || r >= 15
       for (let [x, y, z, c] of bits) {
         let pos = V(x, y, z),
           v = pos.clone().sub(p).normalize().addScaledVector(vector(), 0.55)
@@ -303,12 +307,16 @@ export function magic(scene, world, sound, hit) {
           v,
           c,
           size: 0.19 + 0.39 * rand(),
+          sx: 0.75 + rand() * 0.6,
+          sy: 0.72 + rand() * 0.56,
+          sz: 0.75 + rand() * 0.6,
+          hot: heated && rand() < 0.22,
           age: 0,
           goal: pull ? p : null,
-          life: pull ? 0.48 + rand() * 0.48 : 1.1 + rand() * 1.2,
+          life: pull ? 0.48 + rand() * 0.48 : 1.15 + rand() * 1.25,
         })
       }
-      if (debris.length > 1200) debris.splice(0, debris.length - 1200)
+      if (debris.length > 1800) debris.splice(0, debris.length - 1800)
     })
   }
   const abs = Math.abs
@@ -427,7 +435,12 @@ export function magic(scene, world, sound, hit) {
     }
     world.rock.burst(p, c, r)
     sound.boom(r, c)
-    shake = Math.max(shake, Math.min(0.32, r * 0.012))
+    const nextShake = Math.min(0.46, r * 0.0135)
+    if (nextShake >= shake * 0.85) {
+      tmpColor.set(c ?? 0xffd491).lerp(whiteColor, 0.38)
+      flashColor.copy(tmpColor)
+    }
+    shake = Math.max(shake, nextShake)
     const hot = c === '#ff853d' || c === '#ff5942' || c === '#ffda5b',
       small = r < 9
     if (hot) world.rock.scorch(p, r)
@@ -1064,9 +1077,20 @@ export function magic(scene, world, sound, hit) {
           b.v.multiplyScalar(0.48)
           b.v.y *= -0.76
         }
+        if (b.hot && b.age < 0.55 && rand() < dt * 11) {
+          mote(
+            b.pos,
+            V(rand() * 2 - 1, 2.5 + rand() * 2, rand() * 2 - 1),
+            0.34,
+            0xff9c38,
+            0.34,
+            4,
+          )
+        }
       }
+      const s = b.size * (1 - (b.age / b.life) ** 3)
       dummy.position.copy(b.pos)
-      dummy.scale.setScalar(b.size * (1 - (b.age / b.life) ** 3))
+      dummy.scale.set(s * b.sx, s * b.sy, s * b.sz)
       dummy.rotation.set(b.age * 6, b.age * 3, b.age * 4)
       dummy.updateMatrix()
       cube.setMatrixAt(n, dummy.matrix)
@@ -1102,6 +1126,7 @@ export function magic(scene, world, sound, hit) {
     cast,
     discharge,
     shocks,
+    flashColor,
     beam: (on, dt, time, a, b, hit, charge = 0) =>
       arts.beam(on, dt, time, a, b, hit, amplify(charge)),
     update,

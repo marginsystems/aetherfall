@@ -29,13 +29,17 @@ export async function valley(scene, start, progress) {
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))
   const worker = new Worker(url)
   const light = new Uint8Array(H * H * 4),
-    rock = stone(light, H)
+    rock = stone(light, H, M)
   const chunks = new Map(),
     queue = new Map(),
+    fading = new Map(),
     calls = []
   let revision = 0,
     epoch = 0,
     focus = start.clone(),
+    focusDirX = 0,
+    focusDirZ = -1,
+    fadeDirty = false,
     dirty = false,
     streaming = false,
     chart,
@@ -60,8 +64,13 @@ export async function valley(scene, start, progress) {
       chunks.delete(id)
     }
     queue.delete(id)
+    fading.delete(id)
+    if (rock.fadeData[id] !== 0) {
+      rock.fadeData[id] = 0
+      fadeDirty = true
+    }
   }
-  function install(t) {
+  function install(t, instant = false) {
     const g = geo(t.geo),
       id = t.id,
       x = (id % M) * 96 + 48,
@@ -74,6 +83,10 @@ export async function valley(scene, start, progress) {
     if (tile) {
       tile.mesh.geometry.dispose()
       tile.mesh.geometry = g
+      if (instant && (fading.delete(id) || rock.fadeData[id] !== 255)) {
+        rock.fadeData[id] = 255
+        fadeDirty = true
+      }
     } else {
       const mesh = new T.Mesh(g, rock.material)
       mesh.scale.setScalar(0.125)
@@ -82,6 +95,17 @@ export async function valley(scene, start, progress) {
       mesh.matrixAutoUpdate = false
       scene.add(mesh)
       chunks.set(id, (tile = { mesh }))
+      if (instant) {
+        fading.delete(id)
+        if (rock.fadeData[id] !== 255) {
+          rock.fadeData[id] = 255
+          fadeDirty = true
+        }
+      } else {
+        fading.set(id, 0)
+        rock.fadeData[id] = 0
+        fadeDirty = true
+      }
     }
     if (t.runs) {
       tile.width = t.width
@@ -89,14 +113,18 @@ export async function valley(scene, start, progress) {
       tile.lamps = t.lamps
     }
   }
-  function commit(limit) {
+  function commit(limit, instant = false) {
     if (!queue.size) return
     revision++
-    const end = performance.now() + 1.8
+    const end = performance.now() + 2.8
     for (const [id, t] of queue) {
       queue.delete(id)
-      install(t)
+      install(t, instant)
       if (--limit <= 0 || (limit < 10000 && performance.now() > end)) break
+    }
+    if (instant && fadeDirty) {
+      rock.uploadFade()
+      fadeDirty = false
     }
   }
   function send(kind, extra = {}, callback = null) {
@@ -130,27 +158,47 @@ export async function valley(scene, start, progress) {
       dirty = d.more
       streaming = false
     }
-    if (d.kind === 'init' || d.kind === 'jump' || d.kind === 'reset')
-      commit(Infinity)
+    if (d.kind === 'init' || d.kind === 'jump' || d.kind === 'reset') {
+      commit(Infinity, true)
+      if (fadeDirty) {
+        rock.uploadFade()
+        fadeDirty = false
+      }
+    }
     if (d.kind === 'edit') active--
     if (d.epoch === epoch) done?.(d)
   }
-  send('init', { x: start.x, z: start.z }, () => ok())
+  send('init', { x: start.x, z: start.z, fx: 0, fz: -1, vx: 0, vz: 0 }, () =>
+    ok(),
+  )
   await ready
   URL.revokeObjectURL(url)
-  function detail(p) {
-    if (streaming || jumping || active >= 2 || queue.size > 45) return
-    if (!dirty && Math.hypot(p.x - focus.x, p.z - focus.z) < 3.5) return
+  function detail(p, forward = null, velocity = null) {
+    if (streaming || jumping || active >= 2 || queue.size > 84) return
+    const fx = forward ? forward.x : focusDirX,
+      fz = forward ? forward.z : focusDirZ
+    const turned = fx * focusDirX + fz * focusDirZ < 0.94
+    if (!dirty && !turned && Math.hypot(p.x - focus.x, p.z - focus.z) < 2.5)
+      return
     streaming = true
     focus.copy(p)
-    send('stream', { x: p.x, z: p.z })
+    focusDirX = fx
+    focusDirZ = fz
+    send('stream', {
+      x: p.x,
+      z: p.z,
+      fx,
+      fz,
+      vx: velocity?.x ?? 0,
+      vz: velocity?.z ?? 0,
+    })
   }
   function change(p, r, type, apply) {
     const group = type === 'lift' ? new T.Group() : null
     edits.push({ p: { x: p.x, y: p.y, z: p.z }, r, type, apply, group })
     return group
   }
-  function flush() {
+  function flush(dt = 0) {
     if (edits.length && active < 2) {
       const batch = edits.splice(0, 6)
       active++
@@ -175,13 +223,30 @@ export async function valley(scene, start, progress) {
         },
       )
     }
-    commit(15)
+    commit(22)
+    if (fading.size && dt > 0) {
+      const step = dt / 0.42
+      for (const [id, p] of fading) {
+        const next = Math.min(1, p + step)
+        const s = next * next * (3 - 2 * next)
+        rock.fadeData[id] = Math.round(s * 255)
+        if (next >= 1) fading.delete(id)
+        else fading.set(id, next)
+      }
+      fadeDirty = true
+    }
+    if (fadeDirty) {
+      rock.uploadFade()
+      fadeDirty = false
+    }
   }
   function jump(p) {
     jumping = true
     focus.copy(p)
+    focusDirX = 0
+    focusDirZ = -1
     return new Promise((resolve) =>
-      send('jump', { x: p.x, z: p.z }, () => {
+      send('jump', { x: p.x, z: p.z, fx: 0, fz: -1, vx: 0, vz: 0 }, () => {
         jumping = false
         resolve()
       }),
