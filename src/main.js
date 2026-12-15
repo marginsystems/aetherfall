@@ -1,4 +1,6 @@
 import { atlas, sites } from './atlas.js'
+import { createAetherBounceController } from './bounce.js'
+import { extractBounceScene } from './bounce-scene.js'
 import { channel } from './charging.js'
 import { pilot } from './glide.js'
 import { flightRig } from './motion.js'
@@ -94,6 +96,28 @@ const app = new Scenes({
       player = new T.Group()
     scene.add(player)
     scope.use(world)
+    const bounce = scope.use(createAetherBounceController())
+    scope.on(window, 'beforeunload', () => bounce.dispose())
+    let bounceAnchorX = Number.NaN,
+      bounceAnchorZ = Number.NaN,
+      cameraOverride = null
+    const siteBounceCenter = (site) => [
+      site[1],
+      site[2] + Math.min(site[4] * 0.35, 24),
+    ]
+    function triggerBounceRebake(cx, cz, anchorX, anchorZ, keepCurrent = false) {
+      bounceAnchorX = anchorX
+      bounceAnchorZ = anchorZ
+      const bounceScene = extractBounceScene(world, cx, cz)
+      return bounce
+        .rebake(bounceScene, { keepCurrent, center: [cx, cz] })
+        .catch((err) => console.error(err))
+    }
+    {
+      const openPos = landing(opening)
+      const [bcx, bcz] = siteBounceCenter(opening)
+      void triggerBounceRebake(bcx, bcz, openPos.x, openPos.z, false)
+    }
     const night = lights(scene, world)
     let blocks = 0,
       shownBlocks = 0,
@@ -190,11 +214,15 @@ const app = new Scenes({
     async function reset() {
       if (jumping) return
       clear()
+      cameraOverride = null
       jumping = true
       loading('Restoring the realm')
       fx.reset()
       await world.reset()
-      await world.jump(landing(opening))
+      const openPos = landing(opening)
+      await world.jump(openPos)
+      const [bcx, bcz] = siteBounceCenter(opening)
+      void triggerBounceRebake(bcx, bcz, openPos.x, openPos.z, false)
       jumping = false
       loading(null)
       blocks = 0
@@ -203,9 +231,11 @@ const app = new Scenes({
       notify('Valley restored')
     }
     ui(select, reset, () => sound.toggle())
-    const map = atlas(world, async (site) => {
+    async function travelToSite(site) {
+      if (jumping) return
       jumping = true
       clear()
+      cameraOverride = null
       loading('Flying to ' + site[0])
       const p = landing(site)
       await world.jump(p)
@@ -215,9 +245,15 @@ const app = new Scenes({
       state.pilot = pilot()
       state.motion = flightRig()
       aim(innerWidth / 2, innerHeight / 2)
+      const [bcx, bcz] = siteBounceCenter(site)
+      const rebakePromise = triggerBounceRebake(bcx, bcz, p.x, p.z, false)
       loading(null)
       jumping = false
       notify(site[0])
+      return rebakePromise
+    }
+    const map = atlas(world, (site) => {
+      void travelToSite(site)
     })
     function showMap() {
       if (!jumping && !el('book').open) {
@@ -713,7 +749,28 @@ const app = new Scenes({
       )
       let shake = fx.update(dt)
       world.flush(dt)
-      world.detail(s.pos, forward, drive.velocity)
+      const detailForward = cameraOverride
+        ? V(-Math.sin(cameraOverride.yaw), 0, -Math.cos(cameraOverride.yaw))
+        : forward
+      world.detail(
+        cameraOverride ? cameraOverride.pos : s.pos,
+        detailForward,
+        drive.velocity,
+      )
+      bounce.update(time)
+      if (
+        !jumping &&
+        !cameraOverride &&
+        Math.hypot(s.pos.x - bounceAnchorX, s.pos.z - bounceAnchorZ) > 56
+      ) {
+        void triggerBounceRebake(
+          s.pos.x + forward.x * 24,
+          s.pos.z + forward.z * 24,
+          s.pos.x,
+          s.pos.z,
+          true,
+        )
+      }
       runeLight.position
         .set(0, 0.1, 0.63)
         .applyQuaternion(player.quaternion)
@@ -811,6 +868,10 @@ const app = new Scenes({
           .addScaledVector(forward, sz * shake * 0.25)
         camera.rotateZ(Math.sin(time * 39.2) * shake * 0.032)
       }
+      if (cameraOverride) {
+        camera.position.copy(cameraOverride.pos)
+        camera.rotation.set(-cameraOverride.pitch, cameraOverride.yaw, 0, 'YXZ')
+      }
       sky.position.copy(camera.position)
       camera.updateMatrixWorld()
       pick()
@@ -843,6 +904,54 @@ const app = new Scenes({
       last = performance.now()
     }
     loading(null)
+    window.aetherfallBounce = {
+      stats: () => bounce.stats(),
+      setEnabled: (on) => bounce.setEnabled(on),
+      async jump(siteName) {
+        const needle = String(siteName ?? '').trim().toLowerCase()
+        const site =
+          sites.find((s) => s[0].toLowerCase() === needle) ??
+          sites.find((s) => s[0].toLowerCase().includes(needle))
+        if (!site) throw new Error('Unknown site: ' + siteName)
+        if (jumping) throw new Error('Jump already in progress: ' + siteName)
+        await travelToSite(site)
+        return bounce.stats()
+      },
+      setCamera(pos, yaw = 0, pitch = 0, wizardPos = null) {
+        const [x, y, z] = (
+          Array.isArray(pos) ? pos : [pos.x, pos.y, pos.z]
+        ).map(Number)
+        const [wx, wy, wz] = wizardPos
+          ? (Array.isArray(wizardPos)
+              ? wizardPos
+              : [wizardPos.x, wizardPos.y, wizardPos.z]
+            ).map(Number)
+          : [0, 0, 0]
+        if (![x, y, z].every(Number.isFinite))
+          throw new Error('setCamera: pos must be 3 finite numbers')
+        if (wizardPos && ![wx, wy, wz].every(Number.isFinite))
+          throw new Error('setCamera: wizardPos must be 3 finite numbers')
+        cameraOverride = {
+          pos: V(x, y, z),
+          yaw: Number(yaw) || 0,
+          pitch: Number(pitch) || 0,
+        }
+        if (wizardPos) {
+          state.pos.set(wx, wy, wz)
+          state.pilot = pilot()
+          state.motion = flightRig()
+          state.yaw = state.heading = state.bodyYaw = cameraOverride.yaw
+        }
+      },
+      clearCamera() {
+        cameraOverride = null
+      },
+    }
+    scope.use({
+      dispose() {
+        delete window.aetherfallBounce
+      },
+    })
     window.kestrelProbe = () => ({
       voxelSize: 0.125,
       mapWidth: world.bound * 2,

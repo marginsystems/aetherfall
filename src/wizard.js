@@ -1,3 +1,4 @@
+import { applyWizardBounceMaterials } from './bounce.js'
 import { tailorHat } from './millinery.js'
 import { airstream, hem, drape } from './breeze.js'
 import { sculpt, gloves, boots, belt, brocade } from './atelier.js'
@@ -517,6 +518,8 @@ export function createWizard(player, scene, magic) {
     rate: node === head ? 28 : node === pendant ? 13 : 22,
   }))
   const staff = makeStaff(scene, magic, arms[1].hand)
+  applyWizardBounceMaterials(player)
+  applyWizardBounceMaterials(staff.group)
   return function animate(
     time,
     flight,

@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { AETHER_BOUNCE_CUSTOM_GLSL, AETHER_BOUNCE_UNIFORMS } from './bounce.js'
 import { skyLib } from './night.js'
 export function stone(light, N, M = 80) {
   const BURN_SLOTS = 12,
@@ -32,6 +33,7 @@ export function stone(light, N, M = 80) {
       .map((s) => new T.Color('#' + s))
   const material = new T.ShaderMaterial({
     uniforms: {
+      ...AETHER_BOUNCE_UNIFORMS,
       burn: { value: burn },
       burnHeat: { value: burnHeat },
       dusk,
@@ -53,6 +55,8 @@ export function stone(light, N, M = 80) {
  uniform vec4 spark[${SPARK_SLOTS}];uniform float sparkPower[${SPARK_SLOTS}];uniform vec3 tint[${SPARK_SLOTS}];
  uniform float clock,dusk,skyDusk,nightTime;uniform vec4 burn[${BURN_SLOTS}];uniform float burnHeat[${BURN_SLOTS}];` +
       skyLib +
+      '\n' +
+      AETHER_BOUNCE_CUSTOM_GLSL +
       `
  float grain(vec3 a){vec3 p=fract(a*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
  vec2 hm(vec2 v){vec4 h=texture2D(depths,v/${(N / 2).toFixed(1)}+.5)*255.;return h.xz+h.yw/256.;}
@@ -74,7 +78,7 @@ export function stone(light, N, M = 80) {
   float visibility=1.-ao*.09;
   vec3 sky=vec3(.102,.153,.395)*(.81+.25*n.y);
   vec3 direct=vec3(.29,.62,1.06)*(.14+.86*max(0.,dot(n,L)))*sun;
-  vec3 bounce=vec3(.083,.032,.168)*max(0.,n.z+.27);
+  vec3 bounce=vec3(.062,.024,.128)*max(0.,n.z+.27);
   float seed=grain(cell);vec3 block=floor(cell*.5);
   float size=length(fwidth(q));
   vec3 v=fract(q),edge=min(v,1.-v);
@@ -96,8 +100,10 @@ export function stone(light, N, M = 80) {
   if((m>=1&&m<=3)||(m>=14&&m<=16)||m==38||m==40){
     c.b+=c.g*.52;c.r*=.62;
   }
+  vec3 albedo=c;
   c*=((sky+bounce)*visibility+direct)*(.72+.28*visibility);
   c*=1.-dusk*vec3(.42,.4,.25);
+  c+=sampleAetherBounce(w,n,albedo)*(1.-dusk*vec3(.42,.4,.25));
   if(m==31)c=vec3(2.2,.56,.061)*(.84+seed*.42+.08*sin(clock*3.+cell.z));
   if(m==21||m==22||m==23||m==13||m==41){
     float lantern=length(vec3(abs(w.x)-3.25,w.y-25.5,mod(w.z+24.,5.5)-2.75));

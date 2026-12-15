@@ -277,7 +277,7 @@ export function makeStaff(scene, magic, hand) {
     inward = new T.Quaternion()
   let twist = 0
   let previousRig
-  return function (t, grip, yaw, cast, color, power, roll, pose) {
+  function updateStaff(t, grip, yaw, cast, color, power, roll, pose) {
     meridian.rotation.set(
       0.42 * Math.sin(t),
       0.48 * Math.cos(1.3 * t),
@@ -319,4 +319,6 @@ export function makeStaff(scene, magic, hand) {
     jewel.getWorldPosition(shine.position)
     return shine.position
   }
+  updateStaff.group = group
+  return updateStaff
 }
