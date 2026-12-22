@@ -118,7 +118,7 @@ function hide(skin = false) {
         '#include <opaque_fragment>',
         `
     // Warm fill under the brim, with restrained highlights from the staff.
-    float rim=pow(1.-abs(dot(normal,normalize(vViewPosition))),2.);
+    float rim=pow(max(1.-abs(dot(normal,normalize(vViewPosition))),0.),2.);
     outgoingLight=outgoingLight*.84+diffuseColor.rgb*vec3(.31,.19,.15)*(1.+rim);
     outgoingLight=outgoingLight/(1.+outgoingLight*.58);
     #include <opaque_fragment>`,
