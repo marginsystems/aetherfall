@@ -83,7 +83,7 @@ export function ascension({
        float u=a+.045*sin(13.*a-v.y*7.+t*9.)+.018*cos(v.y*16.-t*22.);
        float fil=pow(abs(sin(9.*u)),15.)+.6*pow(abs(cos(23.*u)),24.);
        float flare=pow(abs(cos(3.*u+v.y*2.)),4.);
-       float f=(.055+.44*fil+.25*flare)*pow(1.-v.y,.63);
+       float f=(.055+.44*fil+.25*flare)*pow(max(1.-v.y,0.),.63);
        f*=smoothstep(0.,.13,t)*(1.-smoothstep(.76,1.,t));
        gl_FragColor=vec4(mix(tone,vec3(1.),fil*.27),f);
      }`,

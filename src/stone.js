@@ -116,7 +116,7 @@ export function stone(light, N, M = 80) {
    float t=clock;
    float ripple=sin(w.z*6.+sin(w.x*1.7+t)+t*1.55)*sin(w.x*.87+sin(w.z*2.+t)+t*.74);
    vec3 r=reflect(-eye,normalize(vec3(.1*sin(w.z+t),1.,ripple*.27)));
-   c=mix(c,vec3(.13,.34,.72),.48*pow(1.-max(.0,eye.y),3.));
+   c=mix(c,vec3(.13,.34,.72),.48*pow(max(1.-max(.0,eye.y),0.),3.));
    c+=vec3(.2,.75,1.)*(pow(max(0.,dot(r,normalize(vec3(.47,.158,-1.)))),23.)+.39*smoothstep(.81,.99,ripple));
    c+=vec3(.95,.4,.062)*exp(-.55*abs(abs(w.x)-3.5))*(.42+.37*sin(5.*w.z+2.*ripple+clock));
   }
